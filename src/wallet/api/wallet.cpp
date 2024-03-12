@@ -36,6 +36,7 @@
 #include "transaction_history.h"
 #include "address_book.h"
 #include "subaddress.h"
+#include "coins.h"
 #include "subaddress_account.h"
 #include "common_defines.h"
 #include "common/util.h"
@@ -444,6 +445,7 @@ WalletImpl::WalletImpl(NetworkType nettype, uint64_t kdf_rounds)
     m_wallet->set_refresh_enabled(false);
     m_addressBook.reset(new AddressBookImpl(this));
     m_subaddress.reset(new SubaddressImpl(this));
+    m_coins.reset(new CoinsImpl(this));
     m_subaddressAccount.reset(new SubaddressAccountImpl(this));
 
 
@@ -2018,7 +2020,7 @@ PendingTransaction *WalletImpl::createAuditTransaction(
 //    - unconfirmed_transfer_details;
 //    - confirmed_transfer_details)
 
-PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transaction_type &tx_type, const std::vector<string> &dst_addr, const string &payment_id, optional<std::vector<uint64_t>> amount, uint32_t mixin_count, const std::string &asset_type, const bool is_return, PendingTransaction::Priority priority, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices)
+PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transaction_type &tx_type, const std::vector<string> &dst_addr, const string &payment_id, optional<std::vector<uint64_t>> amount, uint32_t mixin_count, const std::string &asset_type, const bool is_return, PendingTransaction::Priority priority, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, const std::set<std::string> &preferred_inputs)
 
 {
     clearStatus();
@@ -2057,55 +2059,114 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
                 break;
             }
         }
-        bool error = false;
-        for (size_t i = 0; i < dst_addr.size() && !error; i++) {
-            if(!cryptonote::get_account_address_from_str(info, m_wallet->nettype(), dst_addr[i])) {
-                // TODO: copy-paste 'if treating as an address fails, try as url' from simplewallet.cpp:1982
-                setStatusError(tr("Invalid destination address"));
-                error = true;
-                break;
-            }
-            if (info.has_payment_id) {
-                if (!extra_nonce.empty()) {
-                    setStatusError(tr("a single transaction cannot use more than one payment id"));
+            uint64_t max_coin_control_input = 0;
+            uint64_t max_frozen_input = 0;
+        try {
+            bool error = false;
+            uint64_t amountSum = 0;
+            for (size_t i = 0; i < dst_addr.size() && !error; i++) {
+                if(!cryptonote::get_account_address_from_str(info, m_wallet->nettype(), dst_addr[i])) {
+                    // TODO: copy-paste 'if treating as an address fails, try as url' from simplewallet.cpp:1982
+                    setStatusError(tr("Invalid destination address"));
                     error = true;
                     break;
                 }
-                set_encrypted_payment_id_to_tx_extra_nonce(extra_nonce, info.payment_id);
-            }
+                if (info.has_payment_id) {
+                    if (!extra_nonce.empty()) {
+                        setStatusError(tr("a single transaction cannot use more than one payment id"));
+                        error = true;
+                        break;
+                    }
+                    set_encrypted_payment_id_to_tx_extra_nonce(extra_nonce, info.payment_id);
+                }
 
-            if (amount) {
-                cryptonote::tx_destination_entry de;
-                de.original = dst_addr[i];
-                de.addr = info.address;
-                de.amount = (*amount)[i];
-                de.asset_type = asset_type;
-                de.is_subaddress = info.is_subaddress;
-                de.is_integrated = info.has_payment_id;
-                de.is_return = is_return;
-                dsts.push_back(de);
-            } else {
-                if (subaddr_indices.empty()) {
-                    for (uint32_t index = 0; index < m_wallet->get_num_subaddresses(subaddr_account); ++index)
-                        subaddr_indices.insert(index);
+                if (amount) {
+                    cryptonote::tx_destination_entry de;
+                    de.original = dst_addr[i];
+                    de.addr = info.address;
+                    de.amount = (*amount)[i];
+                    de.asset_type = asset_type;
+                    amountSum += (*amount)[i];
+                    de.is_subaddress = info.is_subaddress;
+                    de.is_integrated = info.has_payment_id;
+                    de.is_return = is_return;
+                    dsts.push_back(de);
+                } else {
+                    if (subaddr_indices.empty()) {
+                        for (uint32_t index = 0; index < m_wallet->get_num_subaddresses(subaddr_account); ++index)
+                            subaddr_indices.insert(index);
+                    }
                 }
             }
-        }
-        if (error) {
-            break;
-        }
-        if (!extra_nonce.empty() && !add_extra_nonce_to_tx_extra(extra, extra_nonce)) {
-            setStatusError(tr("failed to set up payment id, though it was decoded correctly"));
-            break;
-        }
-        try {
+
+            // uint64_t maxAllowedSpend = m_wallet->unlocked_balance(subaddr_account, true);
+            // if (maxAllowedSpend < amountSum) {
+            //   error = true;
+            //   setStatusError(tr("Amount you are trying to spend is larger than unlocked amount"));
+            //   break;
+            // }
+            std::vector<crypto::key_image> preferred_input_list;
+            if (!preferred_inputs.empty()) {
+              LOG_ERROR("not empty");
+
+              for (const auto &public_key : preferred_inputs) {
+                crypto::key_image keyImage;
+                bool r = epee::string_tools::hex_to_pod(public_key, keyImage);
+                if (!r) {
+                  error = true;
+                  setStatusError(tr("failed to parse key image"));
+                  break;
+                }
+                if (m_wallet->frozen(keyImage)) {
+                  error = true;
+                  setStatusError(tr("refusing to spend frozen coin"));
+                  break;
+                }
+
+                for (size_t i = 0; i < m_wallet->get_num_transfer_details(); ++i) {
+                    const tools::wallet2::transfer_details &td = m_wallet->get_transfer_details(i);
+                    if (td.m_key_image == keyImage) {
+                        max_coin_control_input += td.amount();
+                    }
+                    if (td.m_frozen) {
+                        max_frozen_input += td.amount();
+                    }
+                }
+
+                preferred_input_list.push_back(keyImage);
+            }
+                LOG_ERROR("not empty");
+
+                boost::shared_lock<boost::shared_mutex> transfers_lock(m_wallet->m_transfers_mutex);
+                for (size_t i = 0; i < m_wallet->get_num_transfer_details(); ++i) {
+                    const tools::wallet2::transfer_details &td = m_wallet->get_transfer_details(i);
+                    LOG_ERROR("COIN: " << i << ": " << td.amount() << "; "<<td.m_spent << ";" << td.m_frozen << ";" << m_wallet->frozen(td));
+                    if (td.m_spent) continue;
+                    LOG_ERROR("is frozen");
+                    if (!td.m_frozen) {
+                        LOG_ERROR("isn't:");
+                        LOG_ERROR("hash: " << td.m_key_image << "; " << td.amount());
+                        preferred_input_list.push_back(td.m_key_image);
+                    }
+                }
+            }
+            for (const auto &de : preferred_input_list) {
+                LOG_ERROR("preferred input: " << de);
+            }
+            if (error) {
+                break;
+            }
+            if (!extra_nonce.empty() && !add_extra_nonce_to_tx_extra(extra, extra_nonce)) {
+                setStatusError(tr("failed to set up payment id, though it was decoded correctly"));
+                break;
+            }
             size_t fake_outs_count = mixin_count > 0 ? mixin_count : m_wallet->default_mixin();
             fake_outs_count = m_wallet->adjust_mixin(mixin_count);
 
             if (amount) {
               transaction->m_pending_tx = m_wallet->create_transactions_2(dsts, asset_type, asset_type, converted_tx_type, fake_outs_count, 0 /* unlock_time */,
                                                                           adjusted_priority,
-                                                                          extra, subaddr_account, subaddr_indices);
+                                                                          extra, subaddr_account, subaddr_indices, preferred_input_list);
             } else {
               std::vector<tools::wallet2::pending_tx> m_pending_txs;
               for (const auto subaddr_index : subaddr_indices) {
@@ -2127,7 +2188,8 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
                                                                         adjusted_priority,
                                                                         extra,
                                                                         subaddr_account,
-                                                                        std::set<uint32_t> {subaddr_index}
+                                                                        std::set<uint32_t> {subaddr_index},
+                                                                        preferred_input_list
                                                                         );
                   m_pending_txs.insert(m_pending_txs.end(), result.begin(), result.end());
 
@@ -2165,6 +2227,16 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
             writer << boost::format(tr("not enough money to transfer, available only %s, sent amount %s")) %
                       print_money(e.available()) %
                       print_money(e.tx_amount());
+            if (max_coin_control_input != 0 &&
+                max_coin_control_input != e.available()) {
+                writer << std::endl << boost::format(tr("In addition, coin control was enabled for this transaction, limiting available balance to %s. Make sure that you have enough outputs selected in coin control")) %
+                    print_money(max_coin_control_input);
+            }
+            if (max_frozen_input != 0 &&
+                max_frozen_input != e.available()) {
+                writer << std::endl << boost::format(tr("In addition, some a total of %s is frozen. Make sure that you have enough outputs unforzen outputs in coin control")) %
+                    print_money(max_frozen_input);
+            }
             setStatusError(writer.str());
         } catch (const tools::error::not_enough_money& e) {
             std::ostringstream writer;
@@ -2172,6 +2244,16 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
             writer << boost::format(tr("not enough money to transfer, overall balance only %s, sent amount %s")) %
                       print_money(e.available()) %
                       print_money(e.tx_amount());
+            if (max_coin_control_input != 0 &&
+                max_coin_control_input != e.available()) {
+                writer << std::endl << boost::format(tr("In addition, coin control was enabled for this transaction, limiting available balance to %s. Make sure that you have enough outputs selected in coin control")) %
+                    print_money(max_coin_control_input);
+            }
+            if (max_frozen_input != 0 &&
+                max_frozen_input != e.available()) {
+                writer << std::endl << boost::format(tr("In addition, some a total of %s is frozen. Make sure that you have enough outputs unforzen outputs in coin control")) %
+                    print_money(max_frozen_input);
+            }
             setStatusError(writer.str());
         } catch (const tools::error::tx_not_possible& e) {
             std::ostringstream writer;
@@ -2181,6 +2263,16 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
                       print_money(e.tx_amount() + e.fee())  %
                       print_money(e.tx_amount()) %
                       print_money(e.fee());
+            if (max_coin_control_input != 0 &&
+                max_coin_control_input != e.available()) {
+                writer << std::endl << boost::format(tr("In addition, coin control was enabled for this transaction, limiting available balance to %s. Make sure that you have enough outputs selected in coin control")) %
+                    print_money(max_coin_control_input);
+            }
+            if (max_frozen_input != 0 &&
+                max_frozen_input != e.available()) {
+                writer << std::endl << boost::format(tr("In addition, some a total of %s is frozen. Make sure that you have enough outputs unforzen outputs in coin control")) %
+                    print_money(max_frozen_input);
+            }
             setStatusError(writer.str());
         } catch (const tools::error::not_enough_outs_to_mix& e) {
             std::ostringstream writer;
@@ -2222,10 +2314,10 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
 }
 
 PendingTransaction *WalletImpl::createTransaction(const string &dst_addr, const string &payment_id, optional<uint64_t> amount, uint32_t mixin_count,
-                                                  const std::string &asset_type, const bool is_return, PendingTransaction::Priority priority, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices)
+                                                  const std::string &asset_type, const bool is_return, PendingTransaction::Priority priority, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, const std::set<std::string> &preferred_inputs)
 
 {
-  return createTransactionMultDest(Monero::transaction_type::TRANSFER, std::vector<string> {dst_addr}, payment_id, amount ? (std::vector<uint64_t> {*amount}) : (optional<std::vector<uint64_t>>()), mixin_count, asset_type, is_return, priority, subaddr_account, subaddr_indices);
+  return createTransactionMultDest(Monero::transaction_type::TRANSFER, std::vector<string> {dst_addr}, payment_id, amount ? (std::vector<uint64_t> {*amount}) : (optional<std::vector<uint64_t>>()), mixin_count, asset_type, is_return, priority, subaddr_account, subaddr_indices, preferred_inputs);
 }
 
 PendingTransaction *WalletImpl::createSweepUnmixableTransaction()
@@ -2348,6 +2440,11 @@ TransactionHistory *WalletImpl::history()
 AddressBook *WalletImpl::addressBook()
 {
     return m_addressBook.get();
+}
+
+Coins *WalletImpl::coins()
+{
+    return m_coins.get();
 }
 
 Subaddress *WalletImpl::subaddress()
