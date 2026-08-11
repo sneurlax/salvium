@@ -43,6 +43,13 @@ namespace tools
 {
 namespace wallet
 {
+namespace tx_builder_detail
+{
+carrot::CarrotDestinationV1 make_carrot_destination(
+    const cryptonote::tx_destination_entry &destination,
+    cryptonote::network_type nettype);
+} // namespace tx_builder_detail
+
 std::unordered_map<crypto::key_image, size_t> collect_non_burned_transfers_by_key_image(
     const wallet2::transfer_container &transfers);
 

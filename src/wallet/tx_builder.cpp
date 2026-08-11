@@ -64,6 +64,34 @@ namespace wallet
 {
 //-------------------------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------------------------
+carrot::CarrotDestinationV1 tx_builder_detail::make_carrot_destination(
+    const cryptonote::tx_destination_entry &destination,
+    const cryptonote::network_type nettype)
+{
+    carrot::payment_id_t payment_id = carrot::null_payment_id;
+    if (destination.is_integrated)
+    {
+        cryptonote::address_parse_info address_info;
+        CHECK_AND_ASSERT_THROW_MES(
+            !destination.original.empty() &&
+                cryptonote::get_account_address_from_str(address_info, nettype, destination.original),
+            "integrated destination is missing its original address");
+        CHECK_AND_ASSERT_THROW_MES(
+            address_info.has_payment_id && address_info.is_carrot &&
+                address_info.address == destination.addr,
+            "integrated destination address does not match its decoded address");
+        payment_id = carrot::raw_byte_convert<carrot::payment_id_t>(address_info.payment_id);
+    }
+
+    return carrot::CarrotDestinationV1{
+        .address_spend_pubkey = destination.addr.m_spend_public_key,
+        .address_view_pubkey = destination.addr.m_view_public_key,
+        .is_subaddress = destination.is_subaddress,
+        .payment_id = payment_id,
+    };
+}
+//-------------------------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------------------------
 template <typename T>
 static constexpr T div_ceil(T dividend, T divisor)
 {
@@ -108,10 +136,11 @@ static bool is_transfer_usable_for_input_selection(const wallet2::transfer_detai
 static bool build_payment_proposals(std::vector<carrot::CarrotPaymentProposalV1> &normal_payment_proposals_inout,
     std::vector<carrot::CarrotPaymentProposalVerifiableSelfSendV1> &selfsend_payment_proposals_inout,
     const cryptonote::tx_destination_entry &tx_dest_entry,
-    const std::unordered_map<crypto::public_key, cryptonote::subaddress_index> &subaddress_map)
+    const std::unordered_map<crypto::public_key, cryptonote::subaddress_index> &subaddress_map,
+    const cryptonote::network_type nettype)
 {
     const auto subaddr_it = subaddress_map.find(tx_dest_entry.addr.m_spend_public_key);
-    const bool is_selfsend_dest = subaddr_it != subaddress_map.cend();
+    const bool is_selfsend_dest = !tx_dest_entry.is_integrated && subaddr_it != subaddress_map.cend();
 
     // Make N destinations
     if (is_selfsend_dest)
@@ -129,12 +158,7 @@ static bool build_payment_proposals(std::vector<carrot::CarrotPaymentProposalV1>
     }
     else // not *known* self-send address
     {
-        const carrot::CarrotDestinationV1 dest{
-            .address_spend_pubkey = tx_dest_entry.addr.m_spend_public_key,
-            .address_view_pubkey = tx_dest_entry.addr.m_view_public_key,
-            .is_subaddress = tx_dest_entry.is_subaddress
-            //! @TODO: payment ID 
-        };
+        const carrot::CarrotDestinationV1 dest = tx_builder_detail::make_carrot_destination(tx_dest_entry, nettype);
 
         normal_payment_proposals_inout.push_back(carrot::CarrotPaymentProposalV1{
             .destination = dest,
@@ -474,7 +498,8 @@ std::vector<carrot::CarrotTransactionProposalV1> make_carrot_transaction_proposa
             build_payment_proposals(normal_payment_proposals,
                 selfsend_payment_proposals,
                 dst,
-                w.get_account().get_subaddress_map_cn());
+                w.get_account().get_subaddress_map_cn(),
+                w.nettype());
             dsts.pop_back();
         }
 
@@ -579,6 +604,22 @@ std::vector<carrot::CarrotTransactionProposalV1> make_carrot_transaction_proposa
     wallet2::unique_index_container subtract_fee_from_outputs,
     const std::uint64_t top_block_index)
 {
+    const std::size_t num_integrated_destinations = std::count_if(
+        dsts.cbegin(), dsts.cend(),
+        [](const cryptonote::tx_destination_entry &destination) {
+            return destination.is_integrated;
+        });
+    CHECK_AND_ASSERT_THROW_MES(num_integrated_destinations <= 1,
+        "a transaction may contain at most one integrated destination");
+
+    std::vector<std::uint8_t> proposal_extra = extra;
+    if (num_integrated_destinations == 1)
+    {
+        CHECK_AND_ASSERT_THROW_MES(
+            cryptonote::remove_field_from_tx_extra(proposal_extra, typeid(cryptonote::tx_extra_nonce)),
+            "failed to remove integrated payment ID from transaction extra");
+    }
+
     // Make sure all destinations have the SAME asset_type
     std::string asset_type = dsts[0].asset_type;
     if (dsts.size() > 1) {
@@ -611,7 +652,8 @@ std::vector<carrot::CarrotTransactionProposalV1> make_carrot_transaction_proposa
             const bool is_selfsend = build_payment_proposals(normal_payment_proposals,
                 selfsend_payment_proposals,
                 dst,
-                w.get_account().get_subaddress_map_cn());
+                w.get_account().get_subaddress_map_cn(),
+                w.nettype());
             if (subtract_fee_from_outputs.count(dsts.size() - 1))
             {
                 if (is_selfsend)
@@ -643,7 +685,7 @@ std::vector<carrot::CarrotTransactionProposalV1> make_carrot_transaction_proposa
                                                              selfsend_payment_proposals,
                                                              fee_per_weight,
                                                              fee_quantization_mask,
-                                                             extra,
+                                                             proposal_extra,
                                                              tx_type,
                                                              std::move(select_inputs),
                                                              change_address_spend_pubkey,
@@ -788,7 +830,8 @@ std::vector<carrot::CarrotTransactionProposalV1> make_carrot_transaction_proposa
         const bool is_selfsend_dest = build_payment_proposals(normal_payment_proposals,
             selfsend_payment_proposals,
             de,
-            w.get_account().get_subaddress_map_cn());
+            w.get_account().get_subaddress_map_cn(),
+            w.nettype());
         CHECK_AND_ASSERT_THROW_MES((is_selfsend_dest && selfsend_payment_proposals.size() == i+1)
                 || (!is_selfsend_dest && normal_payment_proposals.size() == i+1),
             __func__ << ": BUG in build_payment_proposals: incorrect count for payment proposal lists");
@@ -1255,6 +1298,15 @@ cryptonote::transaction finalize_all_proofs_from_transfer_details(
                                                                         return_enote_out,
                                                                         encrypted_payment_id,
                                                                         const_cast<wallet2&>(w).get_current_hard_fork());
+
+    if (!tx_proposal.extra.empty())
+    {
+        std::vector<std::uint8_t> sorted_extra;
+        tx.extra.insert(tx.extra.end(), tx_proposal.extra.cbegin(), tx_proposal.extra.cend());
+        CHECK_AND_ASSERT_THROW_MES(cryptonote::sort_tx_extra(tx.extra, sorted_extra),
+            "finalize_all_proofs_from_transfer_details: failed to sort transaction extra");
+        tx.extra = std::move(sorted_extra);
+    }
 
     // store the binding tag
     tx.rollup_binding_tag = tx_proposal.rollup_binding_tag;

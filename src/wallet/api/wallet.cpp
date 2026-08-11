@@ -1814,6 +1814,10 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
             break;
         }
         if (!payment_id.empty()) {
+            if (m_wallet->get_current_hard_fork() >= HF_VERSION_CARROT) {
+                setStatusError(tr("Standalone payment IDs are not supported for Carrot transactions. Use an integrated address instead."));
+                break;
+            }
             crypto::hash payment_id_long;
             if (tools::wallet2::parse_long_payment_id(payment_id, payment_id_long)) {
                 cryptonote::set_payment_id_to_tx_extra_nonce(extra_nonce, payment_id_long);

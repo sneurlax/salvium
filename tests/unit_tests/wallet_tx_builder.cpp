@@ -142,6 +142,34 @@ TEST(wallet_tx_builder, input_selection_basic)
     ASSERT_EQ(selected_transfer_indices.size(), matched_transfer_indices.size());
 }
 //----------------------------------------------------------------------------------------------------------------------
+TEST(wallet_tx_builder, integrated_destination_preserves_payment_id)
+{
+    carrot::mock::mock_carrot_and_legacy_keys recipient;
+    recipient.generate();
+
+    const carrot::payment_id_t payment_id = carrot::gen_payment_id();
+    const carrot::CarrotDestinationV1 recipient_destination = recipient.cryptonote_address(payment_id);
+    const cryptonote::account_public_address recipient_address{
+        recipient_destination.address_spend_pubkey,
+        recipient_destination.address_view_pubkey,
+        /*m_is_carrot=*/true};
+
+    cryptonote::tx_destination_entry destination(
+        COIN,
+        recipient_address,
+        /*is_subaddress=*/false);
+    destination.original = cryptonote::get_account_integrated_address_as_str(
+        cryptonote::TESTNET,
+        recipient_address,
+        carrot::raw_byte_convert<crypto::hash8>(payment_id));
+    destination.is_integrated = true;
+
+    const carrot::CarrotDestinationV1 proposal_destination =
+        tools::wallet::tx_builder_detail::make_carrot_destination(destination, cryptonote::TESTNET);
+
+    EXPECT_EQ(payment_id, proposal_destination.payment_id);
+}
+//----------------------------------------------------------------------------------------------------------------------
 TEST(wallet_tx_builder, make_carrot_transaction_proposals_wallet2_transfer_1)
 {
     cryptonote::account_base alice;
