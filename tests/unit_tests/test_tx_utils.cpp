@@ -42,6 +42,25 @@ namespace
   uint64_t const TEST_FEE = 5000000000; // 5 * 10^9
 }
 
+TEST(audit_view_key_encryption, rejects_truncated_ciphertext)
+{
+  crypto::public_key recipient_public_key;
+  crypto::secret_key recipient_secret_key;
+  crypto::generate_keys(recipient_public_key, recipient_secret_key);
+
+  crypto::public_key ignored_public_key;
+  crypto::secret_key view_secret_key;
+  crypto::generate_keys(ignored_public_key, view_secret_key);
+
+  const std::string encrypted = cryptonote::encrypt_pvk(view_secret_key, recipient_public_key);
+  crypto::secret_key decrypted{};
+  ASSERT_TRUE(cryptonote::decrypt_pvk(encrypted, recipient_secret_key, decrypted));
+  ASSERT_EQ(view_secret_key, decrypted);
+
+  ASSERT_FALSE(cryptonote::decrypt_pvk(
+      encrypted.substr(0, encrypted.size() - 2), recipient_secret_key, decrypted));
+}
+
 TEST(parse_tx_extra, handles_empty_extra)
 {
   std::vector<uint8_t> extra;

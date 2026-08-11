@@ -729,6 +729,11 @@ namespace cryptonote
   bool decrypt_pvk(const std::string &encrypted_data_hex, const crypto::secret_key &SK, crypto::secret_key &pvk) {
     //std::string decrypt_pvk(const std::string &encrypted_data, const crypto::secret_key &SK) {
     // Step 1: Extract ephemeral_pk, iv, and ciphertext from encrypted_data
+    constexpr std::size_t encrypted_data_size = sizeof(crypto::public_key) +
+      sizeof(crypto::chacha_iv) + sizeof(crypto::secret_key);
+    if (encrypted_data_hex.size() != encrypted_data_size * 2)
+      return false;
+
     std::string encrypted_data;
     for (size_t i = 0; i < encrypted_data_hex.length(); i += 2) {
       std::istringstream iss(encrypted_data_hex.substr(i, 2));
@@ -738,7 +743,7 @@ namespace cryptonote
       encrypted_data += static_cast<char>(static_cast<uint8_t>(byte));
     }
     const char *data_ptr = encrypted_data.data();
-    if (encrypted_data.size() < sizeof(crypto::public_key) + sizeof(crypto::chacha_iv))
+    if (encrypted_data.size() != encrypted_data_size)
       return false;
     crypto::public_key ephemeral_pk;
     memcpy(&ephemeral_pk, data_ptr, sizeof(ephemeral_pk));
