@@ -9614,11 +9614,10 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       // check we're clear enough of rct start, to avoid corner cases below
       THROW_WALLET_EXCEPTION_IF(rct_offsets.size() <= CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE,
                                 error::get_output_distribution, "Not enough rct outputs : " + std::to_string(max_rct_index));
-      // Note: the rct_offsets.back() < max_rct_index check was removed because
-      // after a database rebuild (e.g., spam output removal), the daemon's output
-      // count can legitimately be lower than the wallet's stored indices. The
-      // wallet now provides its own output key directly to the daemon, bypassing
-      // stale index lookups.
+      THROW_WALLET_EXCEPTION_IF(!std::is_sorted(rct_offsets.begin(), rct_offsets.end()),
+                                error::get_output_distribution, "Daemon reports non-monotonic rct output distribution");
+      THROW_WALLET_EXCEPTION_IF(rct_offsets.back() <= max_rct_index,
+                                error::get_output_distribution, "Daemon reports suspicious number of rct outputs : " + std::to_string(rct_offsets.back()) + " <= " + std::to_string(max_rct_index));
     }
 
     // get histogram for the amounts we need
