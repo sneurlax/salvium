@@ -65,6 +65,7 @@ set(unit_tests_sources
   check_output_types.cpp
   protocol_tx.cpp
   get_xtype_from_string.cpp
+  get_outs_privacy.cpp
   hashchain.cpp
   hmac_keccak.cpp
   http.cpp

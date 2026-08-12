@@ -3123,15 +3123,6 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
         resolved_output_ids.push_back(m_db->get_output_id_by_asset_index(req.asset_type, i.index));
     }
 
-    // For outputs where the wallet provided its own key (to avoid stale index lookup),
-    // we need to resolve the output ID from the key. Store the key for later use.
-    std::vector<boost::optional<crypto::public_key>> provided_keys(req.outputs.size());
-    for (size_t i = 0; i < req.outputs.size(); ++i)
-    {
-      if (req.outputs[i].key_set())
-        provided_keys[i] = req.outputs[i].key;
-    }
-
     m_db->get_output_data_by_id(resolved_output_ids, data);
 
     if (data.size() != req.outputs.size())
@@ -3149,7 +3140,7 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
       asset_indices.reserve(req.outputs.size());
       for (size_t i = 0; i < req.outputs.size(); ++i)
       {
-        if (!req.outputs[i].is_global_out && !req.outputs[i].key_set())
+        if (!req.outputs[i].is_global_out)
           asset_indices.push_back(req.outputs[i].index);
       }
       if (!asset_indices.empty())
@@ -3160,7 +3151,7 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
           size_t raw_idx = 0;
           for (size_t i = 0; i < req.outputs.size(); ++i)
           {
-            if (!req.outputs[i].is_global_out && !req.outputs[i].key_set())
+            if (!req.outputs[i].is_global_out)
             {
               if (raw_idx < raw_ids.size() && raw_ids[raw_idx] != resolved_output_ids[i])
                 poisoned[i] = true;
@@ -3185,15 +3176,13 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
           return false;
         }
       }
-      crypto::public_key out_key = provided_keys[i] ? provided_keys[i].get() : t.pubkey;
       COMMAND_RPC_GET_OUTPUTS_BIN::outkey out;
-      out.key = out_key;
+      out.key = t.pubkey;
       out.mask = t.commitment;
       out.unlocked = !poisoned[i] && is_tx_spendtime_unlocked(t.unlock_time, hf_version);
       out.height = t.height;
       out.txid = crypto::null_hash;
       out.output_id = resolved_output_ids[i];
-      out.key_provided = !!provided_keys[i];
       res.outs.push_back(out);
     }
 

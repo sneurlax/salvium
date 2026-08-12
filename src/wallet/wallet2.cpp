@@ -9934,12 +9934,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
           num_found = 1;
           uint64_t o_index = use_global_outs ? td.m_global_output_index : td.m_asset_type_output_index;
           seen_indices.emplace(o_index);
-          get_outputs_out real_out;
-          real_out.amount = amount;
-          real_out.index = o_index;
-          real_out.is_global_out = use_global_outs;
-          real_out.key = td.get_public_key(); // provide key to avoid stale index lookup
-          add_output_to_lists(real_out);
+          add_output_to_lists({amount, o_index, use_global_outs});
           LOG_PRINT_L1("Selecting real output: " << td.m_global_output_index << "/" << td.m_asset_type_output_index << " for " << print_money(amount));
         }
 
@@ -10159,16 +10154,6 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       {
         size_t i = base + n;
         const uint64_t real_index = use_global_outs ? td.m_global_output_index : td.m_asset_type_output_index;
-
-        // The wallet supplied this real output key. Some daemons still return
-        // mask/unlock data looked up through a stale asset index, while the tx
-        // source below uses the wallet's own key and mask for the real input.
-        if (req.outputs[i].key_set())
-        {
-          if (req.outputs[i].index == real_index && req.outputs[i].key == td.get_public_key())
-            real_out_found = true;
-          continue;
-        }
 
         if (req.outputs[i].index == real_index)
         {
