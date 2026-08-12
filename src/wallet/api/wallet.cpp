@@ -1802,6 +1802,11 @@ PendingTransaction *WalletImpl::createTransactionMultDest(const Monero::transact
         if (checkBackgroundSync("cannot create transactions"))
             break;
 
+        if (converted_tx_type == cryptonote::transaction_type::AUDIT) {
+            setStatusError(tr("Creating new AUDIT transactions is no longer supported"));
+            break;
+        }
+
         std::vector<uint8_t> extra;
         std::string extra_nonce;
         vector<cryptonote::tx_destination_entry> dsts;
